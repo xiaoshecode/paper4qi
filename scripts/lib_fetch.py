@@ -35,7 +35,10 @@ import urllib.parse
 import urllib.request
 import xml.etree.ElementTree as ET
 
-USER_AGENT = "paper4qi/1.0 (mailto:research@example.com)"
+USER_AGENT = os.environ.get(
+    "PAPER4QI_USER_AGENT",
+    "paper4qi/1.0 (https://github.com/xiaoshecode/paper4qi; mailto:shejp20@gmail.com)",
+)
 
 CROSSREF_BASE = "https://api.crossref.org"
 OPENALEX_BASE = "https://api.openalex.org"
@@ -200,28 +203,57 @@ def openalex_works_by_doi(doi, timeout=60):
 
 def openalex_works_by_source(source_id, per_page=200, select=OPENALEX_SOURCE_SELECT,
                              timeout=60):
-    """Iterate OpenAlex ``results`` batches for ``primary_location.source.id``."""
+    """Iterate OpenAlex ``results`` batches for ``primary_location.source.id``.
+
+    Uses ``page`` pagination (up to 10,000 results) when no ``OPENALEX_API_KEY``
+    is configured, because OpenAlex restricts deep ``cursor`` pagination to
+    authenticated requests (HTTP 401 on page 2+ without a key).
+    """
     per_page = max(1, min(int(per_page), 200))
-    cursor = "*"
-    while True:
-        params = {
-            "filter": "primary_location.source.id:%s" % source_id,
-            "per-page": per_page,
-            "cursor": cursor,
-        }
-        if select:
-            params["select"] = select
+    api_key = os.environ.get("OPENALEX_API_KEY", "").strip()
+    if api_key:
+        cursor = "*"
+        while True:
+            params = {
+                "filter": "primary_location.source.id:%s" % source_id,
+                "per-page": per_page,
+                "cursor": cursor,
+                "api_key": api_key,
+            }
+            if select:
+                params["select"] = select
 
-        data = get(OPENALEX_BASE + "/works", params=params, timeout=timeout)
-        results = (data or {}).get("results") or []
-        if results:
-            yield results
+            data = get(OPENALEX_BASE + "/works", params=params, timeout=timeout)
+            results = (data or {}).get("results") or []
+            if results:
+                yield results
 
-        next_cursor = ((data or {}).get("meta") or {}).get("next_cursor")
-        if not results or not next_cursor or next_cursor == cursor:
-            return
-        cursor = next_cursor
-        time.sleep(BATCH_PAUSE)
+            next_cursor = ((data or {}).get("meta") or {}).get("next_cursor")
+            if not results or not next_cursor or next_cursor == cursor:
+                return
+            cursor = next_cursor
+            time.sleep(BATCH_PAUSE)
+    else:
+        page = 1
+        while True:
+            params = {
+                "filter": "primary_location.source.id:%s" % source_id,
+                "per-page": per_page,
+                "page": page,
+            }
+            if select:
+                params["select"] = select
+
+            data = get(OPENALEX_BASE + "/works", params=params, timeout=timeout)
+            results = (data or {}).get("results") or []
+            if results:
+                yield results
+
+            total = ((data or {}).get("meta") or {}).get("count") or 0
+            if not results or page * per_page >= total or page >= 50:
+                return
+            page += 1
+            time.sleep(max(BATCH_PAUSE, 1.5))
 
 
 _SENTINEL = ",.!?;:()[]{}\"'`-/"

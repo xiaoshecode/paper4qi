@@ -351,7 +351,7 @@ def refresh_tqe_cited_by(merged, log_fn=log):
     """
     counts = {}
     duplicates = 0
-    for batch in lib_fetch.openalex_works_by_source(TQE_OPENALEX_SOURCE):
+    for batch in lib_fetch.openalex_works_by_source(TQE_OPENALEX_SOURCE, select="doi,cited_by_count"):
         for work in batch:
             doi = lib_fetch.normalize_doi(work.get("doi"))
             if not doi:
