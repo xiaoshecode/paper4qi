@@ -1,50 +1,80 @@
 ---
-// 文献浏览器壳：静态工具条 + 挂载点；交互逻辑全部在 src/scripts/paper-browser.ts
-// 样式全部复用 global.css 现有类（browser-bar / search-box / chip / paper-list / sentinel …）
-// 双语约定：静态文本用 <span class="i18n-zh">/<span class="i18n-en"> 成对书写，
-//   显隐由 global.css 控制；属性类文案（placeholder / aria-label / title）无法用 span，
-//   由 paper-browser.ts 在初始化与 'p4q:langchange' 时按当前语言设置。
+// 双语文本使用成对的 span，属性文案由 paper-browser.ts 按语言同步。
 interface Props {
   source: 'qce' | 'tqe';
 }
 const { source } = Astro.props;
 ---
 
-<div class="browser-bar">
-  <div class="browser-row">
-    <div class="search-box">
-      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
-        <circle cx="11" cy="11" r="7"></circle>
-        <path d="m20 20-3.6-3.6"></path>
-      </svg>
-      <input
-        id="b-q"
-        type="text"
-        autocomplete="off"
-        spellcheck="false"
-        aria-label="搜索文献（标题 / 作者 / 中文说明 / 摘要 / DOI / arXiv / 标签 / 会议）"
-        placeholder="搜索标题 / 作者 / 中文说明 / 摘要 / DOI…（空格分隔多词，按 / 聚焦）">
-    </div>
-    <label class="tgl" for="b-fm">
-      <input id="b-fm" type="checkbox" checked>
-      <span class="i18n-zh">只看论文</span><span class="i18n-en">Papers only</span>
-    </label>
-    <button class="btn" id="b-csv" type="button" title="导出当前筛选结果为 CSV">
-      <span class="i18n-zh">导出 CSV</span><span class="i18n-en">Export CSV</span>
-    </button>
-  </div>
-  <div class="chip-row" id="b-years" role="group" aria-label="按年份筛选"></div>
-  <div class="chip-row" id="b-cats" role="group" aria-label="按研究方向筛选"></div>
-</div>
-
 <div id="browser" data-source={source}>
-  <div class="browser-meta" aria-live="polite">
-    <span id="b-meta-count"><span class="i18n-zh">正在加载…</span><span class="i18n-en">Loading…</span></span>
-    <span id="b-meta-kw"></span>
+  <div class="browser-bar">
+    <div class="browser-row">
+      <div class="search-box" role="search">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
+          <circle cx="11" cy="11" r="7" /><path d="m20 20-3.6-3.6" />
+        </svg>
+        <input id="b-q" type="text" inputmode="search" autocomplete="off" spellcheck="false"
+          aria-label="检索文献" aria-describedby="b-shortcuts" aria-keyshortcuts="/"
+          placeholder="搜索标题、作者、摘要、DOI…" />
+        <kbd aria-hidden="true">/</kbd>
+        <span id="b-shortcuts" class="sr-only"><span class="i18n-zh">按斜杠键聚焦搜索；按 Esc 清除搜索。</span><span class="i18n-en">Press slash to focus search; press Escape to clear it.</span></span>
+      </div>
+      <button class="btn browser-bookmarked" id="b-bookmarked" type="button" aria-pressed="false" disabled>
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round" aria-hidden="true"><path d="m12 3 2.8 5.7 6.3.9-4.6 4.5 1.1 6.3-5.6-3-5.6 3 1.1-6.3-4.6-4.5 6.3-.9L12 3Z" /></svg>
+        <span class="i18n-zh">收藏</span><span class="i18n-en">Saved</span>
+        <span class="browser-badge" id="b-bookmark-count">0</span>
+      </button>
+    </div>
+    <div class="browser-active" id="b-active" hidden>
+      <span class="browser-active-label" id="b-active-label"><span class="i18n-zh">当前筛选</span><span class="i18n-en">Active filters</span></span>
+      <ul id="b-active-list" tabindex="0" aria-labelledby="b-active-label"></ul>
+      <button class="btn browser-reset" id="b-reset" type="button"><span class="i18n-zh">清除筛选</span><span class="i18n-en">Reset filters</span></button>
+    </div>
   </div>
+
+  <details class="browser-filters card" id="b-filters" open>
+    <summary><span class="i18n-zh">筛选条件</span><span class="i18n-en">Filters</span></summary>
+    <div class="browser-filters-body">
+      <div class="browser-filter-row">
+        <span class="browser-filter-label" id="b-years-label"><span class="i18n-zh">年份</span><span class="i18n-en">Year</span></span>
+        <div class="chip-row" id="b-years" role="group" aria-labelledby="b-years-label"></div>
+      </div>
+      <div class="browser-filter-row">
+        <span class="browser-filter-label" id="b-cats-label"><span class="i18n-zh">方向</span><span class="i18n-en">Topic</span></span>
+        <div class="chip-row" id="b-cats" role="group" aria-labelledby="b-cats-label"></div>
+      </div>
+      <label class="tgl" for="b-fm">
+        <input id="b-fm" type="checkbox" checked />
+        <span class="i18n-zh">只看论文</span><span class="i18n-en">Papers only</span>
+      </label>
+    </div>
+  </details>
+
+  <div class="browser-meta">
+    <span id="b-meta-count" role="status"><span class="i18n-zh">正在加载…</span><span class="i18n-en">Loading…</span></span>
+    <div class="browser-actions">
+      <button class="btn browser-density" id="b-density" type="button" aria-pressed="false">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h16" /></svg>
+        <span class="i18n-zh">紧凑阅读</span><span class="i18n-en">Compact view</span>
+      </button>
+      <div class="browser-exports" role="group" aria-labelledby="b-export-label">
+        <span id="b-export-label"><span class="i18n-zh">导出</span><span class="i18n-en">Export</span></span>
+        <button class="btn" id="b-csv" type="button" disabled>CSV</button>
+        <button class="btn" id="b-bib" type="button" disabled>BibTeX</button>
+      </div>
+    </div>
+  </div>
+
   <div class="paper-list" id="b-list"></div>
   <div class="loading-state" id="b-loading"><span class="i18n-zh">正在加载文献数据…</span><span class="i18n-en">Loading papers…</span></div>
   <div class="sentinel" id="b-sentinel" aria-hidden="true"></div>
+  <div class="browser-toast" id="b-toast" role="status" aria-atomic="true"></div>
+  <dialog class="browser-dialog card" id="b-citation-dialog" aria-labelledby="b-citation-label">
+    <h2 id="b-citation-label">BibTeX</h2>
+    <p><span class="i18n-zh">无法自动访问剪贴板。引文已选中，可手动复制。</span><span class="i18n-en">Clipboard access is unavailable. The citation is selected for manual copying.</span></p>
+    <textarea id="b-citation-text" aria-labelledby="b-citation-label" rows="8" readonly></textarea>
+    <form method="dialog"><button class="btn" type="submit"><span class="i18n-zh">关闭</span><span class="i18n-en">Close</span></button></form>
+  </dialog>
 </div>
 
 <script>

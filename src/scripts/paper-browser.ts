@@ -1,6 +1,6 @@
 // 文献浏览器核心（vanilla TS，无框架）
 // 挂载约定：<div id="browser" data-source="qce|tqe"> + 一组静态工具条节点（见 PaperBrowser.astro）
-// 职责：fetch 数据 → 叠加筛选（关键词 / 年份 / 方向 / 只看论文）→ 分批渲染 + 命中高亮 → URL hash 同步 → CSV 导出
+// 职责：载入数据、筛选、分批高亮渲染、分享筛选及管理本机收藏与引文。
 // 双语：当前语言取 <html data-lang>，切换时由 SiteHeader 派发 window 事件 'p4q:langchange'（detail = 'zh' | 'en'）
 import { CATEGORIES, CAT_ZH } from '../data/meta';
 import { esc, hasHit, hl, parseTerms } from './highlight';
@@ -8,6 +8,10 @@ import type { BrowserState, DataFile, Paper } from './types';
 
 const BATCH = 60; // 每批渲染条数
 const DEBOUNCE = 100; // 搜索输入防抖（ms）
+const BOOKMARKS_KEY = 'p4q-bookmarks';
+const DENSITY_KEY = 'p4q-density';
+const STAR = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round" aria-hidden="true"><path d="m12 3 2.8 5.7 6.3.9-4.6 4.5 1.1 6.3-5.6-3-5.6 3 1.1-6.3-4.6-4.5 6.3-.9L12 3Z" /></svg>';
+const COPY = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round" aria-hidden="true"><rect x="8" y="8" width="12" height="12" rx="2" /><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2" /></svg>';
 
 /** qce26 条目中文说明的固定前缀；en 模式下展示时替换为 T.en.qce26Prefix */
 const QCE26_ZH_PREFIX = 'QCE26 官方日程';
@@ -18,9 +22,9 @@ interface Dict {
   /** 搜索框 placeholder / aria-label（属性无法用 span 承载，由 JS 设置） */
   searchPh: string;
   searchAria: string;
-  yearsAria: string;
-  catsAria: string;
   csvTitle: string;
+  bibTitle: string;
+  bookmarkFilterTitle: string;
   /** chips */
   all: string;
   allCats: string;
@@ -28,18 +32,31 @@ interface Dict {
   showCount: string;
   hiddenFM: string;
   keyword: string;
-  filterLabel: string;
   yearLabel: string;
   catLabel: string;
   catJoin: string;
+  includeFM: string;
+  bookmarked: string;
   /** 卡片 */
   fmBadge: string;
+  award: string;
+  session: string;
+  pages: string;
+  bookmarkAria: string;
+  bookmarkAdd: string;
+  bookmarkRemove: string;
+  copyBib: string;
+  copyBibAria: string;
+  copied: string;
   cited: string;
   absEn: string;
   summaryZh: string;
   qce26Prefix: string;
   /** 状态提示 */
   empty: string;
+  noBookmarks: string;
+  noBookmarkMatches: string;
+  storageUnavailable: string;
   loading: string;
   loadingMeta: string;
   loadFail: string;
@@ -51,26 +68,39 @@ interface Dict {
 /** 双语字符串字典：所有界面文案集中在此，新增语言只需补一份 */
 const T: Record<Lang, Dict> = {
   zh: {
-    searchPh: '搜索标题 / 作者 / 中文说明 / 摘要 / DOI…（空格分隔多词，按 / 聚焦）',
-    searchAria: '搜索文献（标题 / 作者 / 中文说明 / 摘要 / DOI / arXiv / 标签 / 会议）',
-    yearsAria: '按年份筛选',
-    catsAria: '按研究方向筛选',
+    searchPh: '搜索标题、作者、摘要、DOI…',
+    searchAria: '搜索文献（标题、作者、中文说明、摘要、DOI、arXiv、标签或会议；多个关键词用空格分隔）',
     csvTitle: '导出当前筛选结果为 CSV',
+    bibTitle: '导出当前筛选结果为 BibTeX',
+    bookmarkFilterTitle: '只显示当前文献库中收藏的条目；收藏保存在此浏览器',
     all: '全部',
     allCats: '全部类别',
     showCount: '显示 <b>{n}</b> 条（论文 <b>{m}</b> 篇）',
     hiddenFM: '已隐藏前置页 <b>{n}</b> 条',
-    keyword: '关键词：<b>{v}</b>',
-    filterLabel: '筛选：<b>{v}</b>',
+    keyword: '关键词：{v}',
     yearLabel: '年份 {v}',
     catLabel: '方向 {v}',
     catJoin: '、',
+    includeFM: '包含前置页',
+    bookmarked: '仅收藏条目',
     fmBadge: '前置页',
+    award: '获奖 #{n}',
+    session: '分会：',
+    pages: '{v} 页',
+    bookmarkAria: '收藏：{title}',
+    bookmarkAdd: '添加到收藏',
+    bookmarkRemove: '取消收藏',
+    copyBib: '复制 BibTeX',
+    copyBibAria: '复制 BibTeX：{title}',
+    copied: '已复制 ✓',
     cited: '被引 {n}',
     absEn: '英文摘要',
     summaryZh: '中文说明',
     qce26Prefix: QCE26_ZH_PREFIX,
-    empty: '没有匹配的文献 · 试试减少关键词或取消部分筛选条件',
+    empty: '没有匹配的文献。试试减少关键词或清除部分筛选条件。',
+    noBookmarks: '当前文献库还没有收藏。退出收藏视图，点击文献卡片上的星标即可收藏。',
+    noBookmarkMatches: '没有收藏符合当前条件，试试减少筛选。',
+    storageUnavailable: '此浏览器未能保存设置，变更仅在当前页面有效。',
     loading: '正在加载文献数据…',
     loadingMeta: '正在加载…',
     loadFail: '数据加载失败：{msg} · 请稍后刷新重试',
@@ -82,26 +112,39 @@ const T: Record<Lang, Dict> = {
     ],
   },
   en: {
-    searchPh: 'Search title / authors / summary / abstract / DOI… (space-separated, press / to focus)',
-    searchAria: 'Search papers (title / authors / summary / abstract / DOI / arXiv / tags / venue)',
-    yearsAria: 'Filter by year',
-    catsAria: 'Filter by category',
+    searchPh: 'Search title, authors, abstract, DOI…',
+    searchAria: 'Search papers (title, authors, summary, abstract, DOI, arXiv, tags or venue; separate terms with spaces)',
     csvTitle: 'Export current results as CSV',
+    bibTitle: 'Export current results as BibTeX',
+    bookmarkFilterTitle: 'Show only papers saved in this collection; bookmarks are stored in this browser',
     all: 'All',
     allCats: 'All categories',
     showCount: 'Showing <b>{n}</b> records (<b>{m}</b> papers)',
     hiddenFM: '<b>{n}</b> front-matter records hidden',
-    keyword: 'Keyword: <b>{v}</b>',
-    filterLabel: 'Filters: <b>{v}</b>',
+    keyword: 'Search: {v}',
     yearLabel: 'Year {v}',
     catLabel: 'Category {v}',
     catJoin: ', ',
+    includeFM: 'Include front matter',
+    bookmarked: 'Saved only',
     fmBadge: 'Front matter',
+    award: 'Award #{n}',
+    session: 'Session: ',
+    pages: 'pp. {v}',
+    bookmarkAria: 'Bookmark: {title}',
+    bookmarkAdd: 'Add bookmark',
+    bookmarkRemove: 'Remove bookmark',
+    copyBib: 'Copy BibTeX',
+    copyBibAria: 'Copy BibTeX: {title}',
+    copied: 'Copied ✓',
     cited: 'Cited {n}',
     absEn: 'English abstract',
     summaryZh: 'Chinese summary',
     qce26Prefix: 'QCE26 schedule',
-    empty: 'No matching papers · try fewer keywords or clear some filters',
+    empty: 'No matching papers. Try fewer keywords or clear some filters.',
+    noBookmarks: 'No saved papers in this collection yet. Leave the saved view and select a star on any paper to save it.',
+    noBookmarkMatches: 'No saved papers match these filters. Try removing some filters.',
+    storageUnavailable: 'This browser could not save the setting. The change only applies to this page.',
     loading: 'Loading papers…',
     loadingMeta: 'Loading…',
     loadFail: 'Failed to load data: {msg} · please refresh and retry',
@@ -156,12 +199,14 @@ function must<T extends HTMLElement>(id: string): T {
 }
 
 /** 标题链接：DOI 优先，其次 arXiv abs，都没有则纯文本 */
+function arxivId(value: string | null): string | undefined {
+  return value?.trim().replace(/^(?:arxiv:\s*|https?:\/\/(?:www\.)?arxiv\.org\/abs\/)/i, '') || undefined;
+}
+
 function paperUrl(p: Paper): string | null {
-  const doi = p.doi?.trim();
-  if (doi) return `https://doi.org/${doi}`;
-  const ax = p.arxiv?.trim();
-  if (ax) return ax.startsWith('http') ? ax : `https://arxiv.org/abs/${ax}`;
-  return null;
+  if (p.doi?.trim()) return `https://doi.org/${p.doi.trim().split('/').map(encodeURIComponent).join('/')}`;
+  const ax = arxivId(p.arxiv);
+  return ax ? `https://arxiv.org/abs/${ax.split('/').map(encodeURIComponent).join('/')}` : null;
 }
 
 /** 检索用文本：title+authors+zh+abstract+doi+arxiv+tags+venue+session，小写拼接后缓存
@@ -186,63 +231,158 @@ function haystack(p: Paper): string {
   return text;
 }
 
+function readPreference(key: string): string | null {
+  try { return localStorage.getItem(key); } catch { return null; }
+}
+
+function writePreference(key: string, value: string): boolean {
+  try { localStorage.setItem(key, value); return true; } catch { return false; }
+}
+
+function decodeBookmarks(raw: string | null): Set<string> {
+  try {
+    const value: unknown = JSON.parse(raw ?? '[]');
+    if (Array.isArray(value)) return new Set(value.filter((id): id is string => typeof id === 'string'));
+  } catch { /* Ignore a preference with an invalid format. */ }
+  return new Set();
+}
+
+const TEX_ESCAPE: Record<string, string> = {
+  '\\': '\\textbackslash{}', '{': '\\textbraceleft{}', '}': '\\textbraceright{}', '#': '\\#', '$': '\\$', '%': '\\%',
+  '&': '\\&', '_': '\\_', '^': '\\textasciicircum{}', '~': '\\textasciitilde{}',
+};
+
+function bibText(value: string): string {
+  return value.replace(/[\\{}#$%&_^~]/g, (c) => TEX_ESCAPE[c] ?? c).replace(/\s+/g, ' ');
+}
+
+/** Only pass through balanced, recognized inline notation in the source headings. */
+function isMath(value: string): boolean {
+  if (!/^(?:[\w\s.,:;(){}\[\]+*/=<>|^-]|\\(?:!|(?:boldsymbol|cdot|geq|infty|mathbb|varepsilon)\b))+$/.test(value)) return false;
+  let depth = 0;
+  for (const c of value) {
+    if (c === '{') depth++;
+    else if (c === '}' && --depth < 0) return false;
+  }
+  return depth === 0;
+}
+
+function bibTitle(value: string): string {
+  return value.trim().replace(/\s+/g, ' ').split(/(\$[^$]+\$)/g)
+    .map((part, i) => i % 2 && isMath(part.slice(1, -1)) ? part : bibText(part))
+    .join('');
+}
+
+function citation(p: Paper): string {
+  const doi = p.doi?.trim();
+  const arxiv = arxivId(p.arxiv);
+  const schedule = p.source === 'qce26' && !doi;
+  const journal = p.source === 'tqe' ? /^IEEE TQE(?: Vol\.(\d+))?$/.exec(p.venue) : null;
+  const lastName = p.authors[0]?.trim().split(/\s+/).pop()?.normalize('NFKD').replace(/[^a-zA-Z0-9]/g, '') || 'paper';
+  // Derive the suffix from the stable record ID, so similar titles do not collide.
+  const id = p.id.replace(/[^a-zA-Z0-9.-]/gu, (char) => `_${char.codePointAt(0)?.toString(16)}_`);
+  const fields: (readonly [string, string | null | undefined])[] = [
+    ['title', `{${bibTitle(p.title)}}`],
+    ['author', p.authors.map((name) => {
+      const escaped = bibText(name.trim());
+      return /\sand\s/i.test(name) ? `{${escaped}}` : escaped;
+    }).filter(Boolean).join(' and ')],
+    ['year', String(p.year)],
+    ...(p.source === 'tqe' && !p.front_matter ? [
+      ['journal', journal ? 'IEEE Transactions on Quantum Engineering' : bibText(p.venue)],
+      ['volume', journal?.[1]],
+    ] as const : schedule || p.front_matter ? [
+      ['howpublished', bibText(p.venue)],
+      ['note', schedule ? 'Conference program listing; publication not confirmed' : undefined],
+    ] as const : [['booktitle', bibText(p.venue)]] as const),
+    ['pages', p.pages ? bibText(p.pages.replace(/(\w)\s*[-–—]+\s*(?=\w)/g, '$1--')) : undefined],
+    ['doi', doi ? bibText(doi) : undefined],
+    ['eprint', arxiv ? bibText(arxiv) : undefined],
+    ['archivePrefix', arxiv ? 'arXiv' : undefined],
+    ['url', paperUrl(p)],
+  ];
+  const type = p.front_matter || schedule ? 'misc' : p.source === 'tqe' ? 'article' : 'inproceedings';
+  const content = fields.filter(([, v]) => v).map(([key, value]) => `  ${key} = {${value}}`).join(',\n');
+  return `@${type}{${lastName}${p.year}_${id},\n${content}\n}`;
+}
+
+function download(contents: string, mime: string, filename: string): void {
+  const url = URL.createObjectURL(new Blob([contents], { type: mime }));
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = filename;
+  document.body.append(link);
+  link.click();
+  link.remove();
+  window.setTimeout(() => URL.revokeObjectURL(url), 2000);
+}
+
 function main(): void {
-  const mount = document.getElementById('browser');
-  if (!mount) return; // 非浏览器页面
+  const root = document.getElementById('browser');
+  if (!root) return; // 非浏览器页面
+  const mount: HTMLElement = root;
 
   const source = mount.dataset.source === 'tqe' ? 'tqe' : 'qce';
   const el = {
     q: must<HTMLInputElement>('b-q'),
     fm: must<HTMLInputElement>('b-fm'),
     csv: must<HTMLButtonElement>('b-csv'),
+    bib: must<HTMLButtonElement>('b-bib'),
+    bookmarked: must<HTMLButtonElement>('b-bookmarked'),
+    filters: must<HTMLDetailsElement>('b-filters'),
+    bookmarkCount: must<HTMLElement>('b-bookmark-count'),
+    density: must<HTMLButtonElement>('b-density'),
+    active: must<HTMLElement>('b-active'),
+    activeList: must<HTMLElement>('b-active-list'),
+    reset: must<HTMLButtonElement>('b-reset'),
+    toast: must<HTMLElement>('b-toast'),
+    citationDialog: must<HTMLDialogElement>('b-citation-dialog'),
+    citationText: must<HTMLTextAreaElement>('b-citation-text'),
+    bar: mount.querySelector<HTMLElement>('.browser-bar')!,
     years: must<HTMLElement>('b-years'),
     cats: must<HTMLElement>('b-cats'),
     list: must<HTMLElement>('b-list'),
     loading: must<HTMLElement>('b-loading'),
     sentinel: must<HTMLElement>('b-sentinel'),
     metaCount: must<HTMLElement>('b-meta-count'),
-    metaKw: must<HTMLElement>('b-meta-kw'),
   };
 
   // ---------- 状态 ----------
-  const state: BrowserState = { q: '', years: new Set(), cats: new Set(), hideFM: true };
+  const state: BrowserState = { q: '', years: new Set(), cats: new Set(), hideFM: true, bookmarkedOnly: false };
+  let bookmarks = decodeBookmarks(readPreference(BOOKMARKS_KEY));
+  let savedCount = 0;
+  let compact = readPreference(DENSITY_KEY) === 'compact';
+  let byId = new Map<string, Paper>();
   let all: Paper[] = [];
   let results: Paper[] = [];
   let terms: string[] = [];
   let cursor = 0;
   let timer: number | undefined;
-  let lastHash = '';
+  let composing = false;
+  let toastTimer: number | undefined;
+  let toastKind: 'copied' | 'storageUnavailable' | undefined;
   let loadState: 'loading' | 'ok' | 'err' = 'loading';
   let loadErr = '';
 
   // ---------- URL hash 同步 ----------
   // 形式：#q=ldpc&y=2024,2025&c=QEC,ALG&fm=0（仅写入非默认项，便于分享）
   // 注意：hash 格式与语言无关，切语言不重写 hash
-  function readHash(): void {
-    const raw = location.hash.replace(/^#/, '');
-    if (!raw) return;
-    const sp = new URLSearchParams(raw);
-    const q = sp.get('q');
-    if (q) state.q = q;
-    const y = sp.get('y');
-    if (y) {
-      const years = y
-        .split(',')
-        .map((v) => Number(v.trim()))
-        .filter((v) => Number.isFinite(v));
-      if (years.length) state.years = new Set(years);
-    }
-    const c = sp.get('c');
-    if (c) {
-      const cats = c
-        .split(',')
-        .map((v) => v.trim())
-        .filter(Boolean);
-      if (cats.length) state.cats = new Set(cats);
-    }
-    const fm = sp.get('fm');
-    if (fm === '0') state.hideFM = false;
-    else if (fm === '1') state.hideFM = true;
+  function readHash(): boolean {
+    const fragment = location.hash.slice(1);
+    const sp = new URLSearchParams(fragment);
+    // Site-local anchors do not describe browser state.
+    if (fragment && !['q', 'y', 'c', 'fm'].some((key) => sp.has(key))) return false;
+    state.q = sp.get('q') ?? '';
+    state.years = new Set((sp.get('y') ?? '').split(',').map((value) => value.trim())
+      .filter(Boolean).map(Number).filter(Number.isFinite));
+    state.cats = new Set((sp.get('c') ?? '').split(',').map((value) => value.trim()).filter(Boolean));
+    state.hideFM = sp.get('fm') !== '0';
+    return true;
+  }
+
+  function syncFields(): void {
+    el.q.value = state.q;
+    el.fm.checked = state.hideFM;
   }
 
   function syncHash(): void {
@@ -252,18 +392,19 @@ function main(): void {
     if (state.cats.size) {
       // 按 CATEGORIES 顺序输出，链接可读且稳定
       const ordered = CATEGORIES.filter((c) => state.cats.has(c.key)).map((c) => c.key);
-      sp.set('c', ordered.length ? ordered.join(',') : [...state.cats].join(','));
+      sp.set('c', [...ordered, ...[...state.cats].filter((key) => !CAT_KEYS.has(key))].join(','));
     }
     if (!state.hideFM) sp.set('fm', '0');
     const qs = sp.toString().replaceAll('%2C', ','); // 逗号保持字面量，避免 %2C 噪声
-    lastHash = qs ? `#${qs}` : '';
-    history.replaceState(null, '', `${location.pathname}${location.search}${lastHash}`);
+    const hash = qs ? `#${qs}` : '';
+    if (location.hash !== hash) history.replaceState(history.state, '', `${location.pathname}${location.search}${hash}`);
   }
 
   // ---------- 筛选 ----------
   /** ignoreFM=true 时跳过「只看论文」（用于统计被折叠的前置页条数） */
   function matches(p: Paper, ignoreFM = false): boolean {
     if (!ignoreFM && state.hideFM && p.front_matter) return false;
+    if (state.bookmarkedOnly && !bookmarks.has(p.id)) return false;
     if (state.years.size && !state.years.has(p.year)) return false;
     if (state.cats.size && !state.cats.has(p.category)) return false;
     if (terms.length) {
@@ -274,90 +415,76 @@ function main(): void {
   }
 
   // ---------- 卡片模板 ----------
+  function bookmarkAttributes(p: Paper): { name: string; title: string; pressed: string } {
+    const L = T[lang];
+    const saved = bookmarks.has(p.id);
+    return {
+      name: fmt(L.bookmarkAria, { title: p.title }),
+      title: saved ? L.bookmarkRemove : L.bookmarkAdd,
+      pressed: String(saved),
+    };
+  }
+
   function card(p: Paper, idx: number): string {
     const L = T[lang];
     const catKey = CAT_KEYS.has(p.category) ? p.category : 'OTHER';
     const url = paperUrl(p);
     const titleHtml = hl(p.title, terms);
-    const title = url
-      ? `<a href="${esc(url)}" target="_blank" rel="noopener">${titleHtml}</a>`
-      : titleHtml;
-
+    const title = url ? `<a href="${esc(url)}" target="_blank" rel="noopener">${titleHtml}</a>` : titleHtml;
+    const bookmark = bookmarkAttributes(p);
     const badges = [
-      p.source === 'qce26' && p.best ? `<span class="paper-badge">${esc(p.best)}</span>` : '',
+      p.source === 'qce26' && p.best ? `<span class="paper-badge">${esc(fmt(L.award, { n: p.best }))}</span>` : '',
       p.front_matter ? `<span class="paper-badge gray">${esc(L.fmBadge)}</span>` : '',
     ].join('');
 
-    const authors = p.authors.length
-      ? `<div class="paper-authors">${hl(p.authors.join(', '), terms)}</div>`
-      : '';
+    const authors = p.authors.length ? `<div class="paper-authors">${hl(p.authors.join(', '), terms)}</div>` : '';
 
-    // ---- 描述区 / 折叠区按语言互换 ----
-    // zh 模式：.paper-zh = 中文说明，<details> = 英文摘要
-    // en 模式：.paper-zh = 英文摘要（abstract 为空时回退中文说明），<details> = 中文说明
-    // 两模式都保持「搜索命中即自动展开」；中文说明为「【待补充】」或空时不渲染 details
-    let desc = '';
-    let abs = '';
-    if (lang === 'en') {
-      const zh = zhText(p);
-      if (p.abstract) {
-        desc = hl(p.abstract, terms);
-        if (!isPlaceholderZh(zh)) {
-          // open 判定用原始 zh（与检索 haystack 同源），渲染用本地化后的 zhText
-          abs =
-            `<details class="paper-abs"${hasHit(p.zh, terms) ? ' open' : ''}>` +
-            `<summary>${esc(L.summaryZh)}</summary><p>${hl(zh, terms)}</p></details>`;
-        }
-      } else if (!isPlaceholderZh(zh)) {
-        desc = hl(zh, terms);
-      }
-    } else {
-      if (p.zh) desc = hl(p.zh, terms);
-      if (p.abstract) {
-        abs =
-          `<details class="paper-abs"${hasHit(p.abstract, terms) ? ' open' : ''}>` +
-          `<summary>${esc(L.absEn)}</summary><p>${hl(p.abstract, terms)}</p></details>`;
-      }
-    }
-    const descHtml = desc ? `<div class="paper-zh">${desc}</div>` : '';
+    // 中文优先展示创新点，英文优先展示摘要；紧凑视图中搜索命中的内容仍自动展开。
+    const zh = zhText(p);
+    const summary = isPlaceholderZh(zh) ? null : { label: L.summaryZh, value: zh, language: 'zh-CN' };
+    const abstract = p.abstract ? { label: L.absEn, value: p.abstract, language: 'en' } : null;
+    const preferred = lang === 'en' ? abstract : summary;
+    const alternate = lang === 'en' ? summary : abstract;
+    const primary = preferred ?? alternate;
+    const secondary = preferred ? alternate : null;
+    const primaryHit = primary && hasHit(primary.value, terms);
+    const desc = primary ?
+      `<details class="paper-desc"${primaryHit ? ' data-hit' : ''}${!compact || primaryHit ? ' open' : ''}>` +
+      `<summary>${esc(primary.label)}</summary><p class="paper-zh" lang="${primary.language}">${hl(primary.value, terms)}</p></details>` : '';
+    const extra = secondary ?
+      `<details class="paper-abs"${hasHit(secondary.value, terms) ? ' open' : ''}>` +
+      `<summary>${esc(secondary.label)}</summary><p lang="${secondary.language}">${hl(secondary.value, terms)}</p></details>` : '';
 
     const meta: string[] = [];
     if (p.venue) meta.push(hl(p.venue, terms));
-    if (p.pages) meta.push(`pp. ${esc(p.pages)}`);
-    if (p.cited_by != null) meta.push(fmt(L.cited, { n: p.cited_by }));
+    if (p.pages) meta.push(esc(fmt(L.pages, { v: p.pages })));
+    if (p.cited_by != null) meta.push(esc(fmt(L.cited, { n: p.cited_by })));
     for (const t of p.tags.slice(0, 5)) meta.push(`#${hl(t, terms)}`);
     if (p.source === 'qce26') {
-      if (p.session) meta.push(`Session: ${hl(p.session, terms)}`);
+      if (p.session) meta.push(`${esc(L.session)}${hl(p.session, terms)}`);
       if (p.track) meta.push(esc(p.track));
-      const when = [p.day, p.time].filter((v): v is string => Boolean(v)).join(' · ');
+      const when = [p.day, p.time].filter(Boolean).join(' · ');
       if (when) meta.push(esc(when));
     }
-    const metaHtml = meta.length
-      ? `<div class="paper-meta">${meta.map((m) => `<span>${m}</span>`).join('')}</div>`
-      : '';
+    const metaHtml = meta.length ? `<div class="paper-meta">${meta.map((m) => `<span>${m}</span>`).join('')}</div>` : '';
 
-    return (
-      `<article class="paper-item${p.front_matter ? ' fm' : ''}">` +
-      `<div class="paper-top">` +
-      `<span class="paper-idx">#${idx}</span>` +
+    return `<article class="paper-item${p.front_matter ? ' fm' : ''}" data-paper-id="${esc(p.id)}">` +
+      `<div class="paper-top"><div class="paper-kickers">` +
+      `<span class="paper-idx" aria-hidden="true">#${idx}</span>` +
       `<span class="paper-yr">${p.year}</span>` +
-      `<span class="paper-cat"><span class="dot" style="background:var(--c-${catKey})"></span>${esc(catName(catKey))}</span>` +
-      `<span class="paper-title">${title}</span>` +
-      badges +
-      `</div>` +
-      authors +
-      descHtml +
-      metaHtml +
-      abs +
-      `</article>`
-    );
+      `<span class="paper-cat" style="--paper-color:var(--c-${catKey})"><span class="dot"></span>${esc(catName(catKey))}</span>${badges}</div>` +
+      `<div class="paper-actions"><button class="paper-action paper-copy" type="button" data-action="copy"` +
+      ` aria-label="${esc(fmt(L.copyBibAria, { title: p.title }))}" title="${esc(L.copyBib)}">${COPY}<span>BibTeX</span></button>` +
+      `<button class="paper-action paper-star" type="button" data-action="bookmark" aria-pressed="${bookmark.pressed}"` +
+      ` aria-label="${esc(bookmark.name)}" title="${esc(bookmark.title)}">${STAR}</button></div></div>` +
+      `<h2 class="paper-title" lang="en">${title}</h2>${authors}${desc}${extra}${metaHtml}</article>`;
   }
 
   // ---------- 渲染（分批 + 触底追加） ----------
-  function renderMore(): void {
+  function renderMore(amount = BATCH): void {
     if (cursor >= results.length) return;
     const start = cursor;
-    const next = results.slice(start, start + BATCH);
+    const next = results.slice(start, start + amount);
     cursor += next.length;
     let html = '';
     for (let i = 0; i < next.length; i++) {
@@ -367,48 +494,60 @@ function main(): void {
     el.list.insertAdjacentHTML('beforeend', html);
   }
 
-  function render(): void {
-    el.list.innerHTML = '';
+  function render(amount = BATCH): void {
+    el.list.replaceChildren();
     cursor = 0;
-    if (!results.length) {
-      el.list.innerHTML = `<div class="empty-state">${esc(T[lang].empty)}</div>`;
-      return;
+    if (results.length) {
+      renderMore(amount);
+    } else {
+      const L = T[lang];
+      const message = state.bookmarkedOnly ? (savedCount ? L.noBookmarkMatches : L.noBookmarks) : L.empty;
+      el.list.innerHTML = `<div class="empty-state">${esc(message)}</div>`;
     }
-    renderMore();
   }
 
-  // ---------- 统计行 ----------
+  // ---------- 统计与筛选摘要 ----------
   function updateMeta(): void {
     const L = T[lang];
     const total = results.length;
-    let papers = 0;
-    for (const p of results) if (!p.front_matter) papers++;
-    let html = fmt(L.showCount, { n: total, m: papers });
+    let paperCount = 0;
+    for (const p of results) if (!p.front_matter) paperCount++;
+    let html = fmt(L.showCount, { n: total, m: paperCount });
     if (state.hideFM) {
       let hidden = 0;
       for (const p of all) if (p.front_matter && matches(p, true)) hidden++;
       if (hidden) html += ` · ${fmt(L.hiddenFM, { n: hidden })}`;
     }
     el.metaCount.innerHTML = html;
+    el.csv.disabled = el.bib.disabled = !total;
+  }
 
-    if (state.q.trim()) {
-      el.metaKw.innerHTML = fmt(L.keyword, { v: esc(state.q.trim()) });
-      return;
-    }
+  function updateSummary(): void {
+    const L = T[lang];
     const parts: string[] = [];
-    if (state.years.size) {
-      parts.push(fmt(L.yearLabel, { v: [...state.years].sort((a, b) => a - b).join(' / ') }));
-    }
-    if (state.cats.size) {
-      parts.push(
-        fmt(L.catLabel, {
-          v: CATEGORIES.filter((c) => state.cats.has(c.key))
-            .map((c) => catName(c.key))
-            .join(L.catJoin),
-        }),
-      );
-    }
-    el.metaKw.innerHTML = parts.length ? fmt(L.filterLabel, { v: esc(parts.join(' · ')) }) : '';
+    if (state.q.trim()) parts.push(fmt(L.keyword, { v: state.q.trim() }));
+    if (state.years.size) parts.push(fmt(L.yearLabel, { v: [...state.years].sort((a, b) => a - b).join(' / ') }));
+    if (state.cats.size) parts.push(fmt(L.catLabel, { v: [...state.cats].map(catName).join(L.catJoin) }));
+    if (!state.hideFM) parts.push(L.includeFM);
+    if (state.bookmarkedOnly) parts.push(L.bookmarked);
+    mount.toggleAttribute('data-has-filters', parts.length > 0);
+    el.active.hidden = parts.length === 0;
+    el.activeList.replaceChildren(...parts.map((text) => {
+      const item = document.createElement('li');
+      item.textContent = text;
+      return item;
+    }));
+  }
+
+  function updateBookmarkCount(): void {
+    savedCount = all.reduce((n, p) => n + Number(bookmarks.has(p.id)), 0);
+    el.bookmarkCount.textContent = String(savedCount);
+  }
+
+  function syncBookmarkButton(button: HTMLButtonElement, p: Paper): void {
+    const attr = bookmarkAttributes(p);
+    button.title = attr.title;
+    button.setAttribute('aria-pressed', attr.pressed);
   }
 
   // ---------- 筛选 chips（数据加载后 / 切语言时构建，选中态由 syncChipUI 恢复） ----------
@@ -449,11 +588,15 @@ function main(): void {
   function syncChipUI(): void {
     for (const btn of el.years.querySelectorAll<HTMLButtonElement>('.chip')) {
       const y = btn.dataset.year;
-      btn.classList.toggle('on', y ? state.years.has(Number(y)) : state.years.size === 0);
+      const on = y ? state.years.has(Number(y)) : state.years.size === 0;
+      btn.classList.toggle('on', on);
+      btn.setAttribute('aria-pressed', String(on));
     }
     for (const btn of el.cats.querySelectorAll<HTMLButtonElement>('.chip')) {
       const c = btn.dataset.cat;
-      btn.classList.toggle('on', c ? state.cats.has(c) : state.cats.size === 0);
+      const on = c ? state.cats.has(c) : state.cats.size === 0;
+      btn.classList.toggle('on', on);
+      btn.setAttribute('aria-pressed', String(on));
     }
   }
 
@@ -463,8 +606,9 @@ function main(): void {
     el.q.placeholder = L.searchPh;
     el.q.setAttribute('aria-label', L.searchAria);
     el.csv.title = L.csvTitle;
-    el.years.setAttribute('aria-label', L.yearsAria);
-    el.cats.setAttribute('aria-label', L.catsAria);
+    el.bib.title = L.bibTitle;
+    el.bookmarked.title = L.bookmarkFilterTitle;
+    if (toastKind) el.toast.textContent = L[toastKind];
     if (loadState === 'loading') {
       el.loading.textContent = L.loading;
       el.metaCount.textContent = L.loadingMeta;
@@ -475,32 +619,62 @@ function main(): void {
   }
 
   // ---------- 主流程 ----------
-  function apply(): void {
+  function apply({ writeHash = true, keepRendered = false }: { writeHash?: boolean; keepRendered?: boolean } = {}): void {
     terms = parseTerms(state.q);
-    results = all.filter((p) => matches(p));
-    render();
     syncChipUI();
-    updateMeta();
-    syncHash();
+    updateSummary();
+    el.bookmarked.setAttribute('aria-pressed', String(state.bookmarkedOnly));
+    if (loadState === 'ok') {
+      results = all.filter((p) => matches(p));
+      render(keepRendered ? Math.max(cursor, BATCH) : BATCH);
+      updateMeta();
+    }
+    if (writeHash) syncHash();
   }
 
-  function schedule(delay = DEBOUNCE): void {
+  function readSearch(): boolean {
     window.clearTimeout(timer);
-    timer = window.setTimeout(() => {
-      state.q = el.q.value;
-      apply();
-    }, delay);
+    if (composing || el.q.value === state.q) return false;
+    state.q = el.q.value;
+    return true;
   }
 
-  /** 语言切换：重渲染 chips + 列表 + 统计行；筛选项与 hash 不变 */
+  function schedule(): void {
+    window.clearTimeout(timer);
+    if (composing) return;
+    timer = window.setTimeout(() => { if (readSearch()) apply(); }, DEBOUNCE);
+  }
+
+  function notify(kind: NonNullable<typeof toastKind>): void {
+    window.clearTimeout(toastTimer);
+    toastKind = kind;
+    el.toast.textContent = T[lang][kind];
+    toastTimer = window.setTimeout(() => {
+      toastKind = undefined;
+      el.toast.textContent = '';
+    }, 2800);
+  }
+
+  function syncDensity(updateCards = false): void {
+    mount.dataset.density = compact ? 'compact' : 'comfortable';
+    el.density.setAttribute('aria-pressed', String(compact));
+    if (updateCards) {
+      for (const details of el.list.querySelectorAll<HTMLDetailsElement>('.paper-desc')) {
+        details.open = !compact || details.hasAttribute('data-hit');
+      }
+    }
+  }
+
+  /** 切换语言不改动筛选，不丢失已显示的条目数。 */
   function relang(): void {
-    if (all.length) {
+    if (loadState === 'ok') {
       buildChips();
       syncChipUI();
-      render();
+      render(Math.max(cursor, BATCH));
       updateMeta();
     }
     setStaticTexts();
+    updateSummary();
   }
 
   async function load(): Promise<void> {
@@ -510,13 +684,14 @@ function main(): void {
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const data = (await res.json()) as DataFile;
       all = Array.isArray(data.papers) ? data.papers : [];
+      byId = new Map(all.map((p) => [p.id, p]));
       loadState = 'ok';
-      el.loading.remove();
       buildChips();
-      readHash();
-      el.q.value = state.q;
-      el.fm.checked = state.hideFM;
-      apply();
+      updateBookmarkCount();
+      const queryChanged = readSearch();
+      apply({ writeHash: queryChanged });
+      el.loading.remove();
+      el.bookmarked.disabled = false;
     } catch (err) {
       loadState = 'err';
       loadErr = err instanceof Error ? err.message : String(err);
@@ -526,10 +701,25 @@ function main(): void {
   }
 
   // ---------- 事件 ----------
-  el.q.addEventListener('input', () => schedule());
+  el.q.addEventListener('input', schedule);
+  el.q.addEventListener('compositionstart', () => { composing = true; window.clearTimeout(timer); });
+  el.q.addEventListener('compositionend', () => { composing = false; schedule(); });
   el.fm.addEventListener('change', () => {
+    readSearch();
     state.hideFM = el.fm.checked;
     apply();
+  });
+
+  el.reset.addEventListener('click', () => {
+    window.clearTimeout(timer);
+    state.q = '';
+    state.years.clear();
+    state.cats.clear();
+    state.hideFM = true;
+    state.bookmarkedOnly = false;
+    syncFields();
+    apply();
+    el.q.focus();
   });
 
   el.years.addEventListener('click', (ev) => {
@@ -543,6 +733,7 @@ function main(): void {
         else state.years.add(y);
       }
     }
+    readSearch();
     apply();
   });
 
@@ -557,91 +748,164 @@ function main(): void {
         else state.cats.add(c);
       }
     }
+    readSearch();
     apply();
   });
 
-  // 触底追加：观察哨兵节点，提前 600px 预加载下一批
+  el.bookmarked.addEventListener('click', () => {
+    state.bookmarkedOnly = !state.bookmarkedOnly;
+    apply({ writeHash: readSearch() });
+    // When the button is pinned we may be far below the new first result.
+    if (el.bar.getBoundingClientRect().top > mount.getBoundingClientRect().top + 1) {
+      mount.scrollIntoView({ behavior: 'instant' });
+    }
+  });
+
+  el.density.addEventListener('click', () => {
+    compact = !compact;
+    syncDensity(true);
+    if (!writePreference(DENSITY_KEY, compact ? 'compact' : 'comfortable')) notify('storageUnavailable');
+  });
+
+  // Per-card actions use one listener even when more papers are rendered.
+  el.list.addEventListener('click', async (ev) => {
+    const button = (ev.target as Element).closest<HTMLButtonElement>('button[data-action]');
+    const id = button?.closest<HTMLElement>('[data-paper-id]')?.dataset.paperId;
+    const paper = id ? byId.get(id) : undefined;
+    if (!button || !paper) return;
+    if (button.dataset.action === 'copy') {
+      const text = citation(paper);
+      try {
+        await navigator.clipboard.writeText(text);
+        notify('copied');
+      } catch {
+        el.citationText.value = text;
+        if (!el.citationDialog.open) el.citationDialog.showModal();
+        el.citationText.select();
+      }
+    } else {
+      const previouslySaved = bookmarks.has(paper.id);
+      if (previouslySaved) bookmarks.delete(paper.id);
+      else bookmarks.add(paper.id);
+      if (!writePreference(BOOKMARKS_KEY, JSON.stringify([...bookmarks]))) notify('storageUnavailable');
+      updateBookmarkCount();
+      if (state.bookmarkedOnly) {
+        const oldIndex = results.indexOf(paper);
+        const needsFocus = document.activeElement === button;
+        apply({ writeHash: readSearch(), keepRendered: true });
+        if (needsFocus) {
+          const nextIndex = Math.min(oldIndex, cursor - 1);
+          const next = el.list.children[nextIndex]?.querySelector<HTMLButtonElement>('.paper-star');
+          (next ?? el.bookmarked).focus();
+        }
+      } else {
+        syncBookmarkButton(button, paper);
+      }
+    }
+  });
+
+  window.addEventListener('storage', (event) => {
+    if (event.storageArea !== localStorage) return;
+    if (event.key === DENSITY_KEY || event.key === null) {
+      compact = readPreference(DENSITY_KEY) === 'compact';
+      syncDensity(true);
+    }
+    if (event.key === BOOKMARKS_KEY || event.key === null) {
+      const next = decodeBookmarks(readPreference(BOOKMARKS_KEY));
+      const changed = all.some((p) => next.has(p.id) !== bookmarks.has(p.id));
+      bookmarks = next;
+      if (!changed) return;
+      updateBookmarkCount();
+      if (state.bookmarkedOnly) {
+        const focused = document.activeElement?.closest<HTMLElement>('.paper-item');
+        const saved = focused?.dataset.paperId;
+        const action = (document.activeElement as HTMLElement | null)?.dataset.action;
+        apply({ writeHash: false, keepRendered: true });
+        if (saved) {
+          const card = Array.from(el.list.children).find((node) => (node as HTMLElement).dataset.paperId === saved);
+          const control = card?.querySelector<HTMLElement>(action === 'copy' ? '.paper-copy' : '.paper-star');
+          (control ?? el.bookmarked).focus();
+        }
+      } else {
+        for (const button of el.list.querySelectorAll<HTMLButtonElement>('.paper-star')) {
+          const id = button.closest<HTMLElement>('[data-paper-id]')?.dataset.paperId;
+          const p = id ? byId.get(id) : undefined;
+          if (p) syncBookmarkButton(button, p);
+        }
+      }
+    }
+  });
+
+  // 触底追加：观察哨兵节点，提前 600px 预加载下一批。
   const io = new IntersectionObserver(
-    (entries) => {
-      if (entries.some((e) => e.isIntersecting)) renderMore();
-    },
+    (entries) => { if (entries.some((e) => e.isIntersecting)) renderMore(); },
     { rootMargin: '600px 0px' },
   );
   io.observe(el.sentinel);
 
-  // 键盘：/ 聚焦搜索，Esc 清空并失焦
+  // 键盘：保留浏览器快捷键、输入法和其他编辑区；Esc 仅在搜索中生效。
   document.addEventListener('keydown', (ev) => {
-    const t = ev.target as HTMLElement | null;
-    const typing = !!t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.isContentEditable);
-    if (ev.key === '/' && !typing) {
+    if (ev.defaultPrevented || composing || ev.isComposing || ev.keyCode === 229 || ev.ctrlKey || ev.metaKey || ev.altKey) return;
+    const target = ev.target instanceof HTMLElement ? ev.target : null;
+    const typing = target?.matches('input, textarea, select') || target?.isContentEditable;
+    if (ev.key === '/' && !typing && !el.citationDialog.open) {
       ev.preventDefault();
       el.q.focus();
       el.q.select();
-    } else if (ev.key === 'Escape' && (typing || document.activeElement === el.q)) {
-      if (el.q.value) {
-        el.q.value = '';
-        state.q = '';
-        apply();
-      }
+    } else if (ev.key === 'Escape' && document.activeElement === el.q) {
+      ev.preventDefault();
+      const hadQuery = Boolean(el.q.value || state.q);
+      el.q.value = '';
+      if (readSearch() || hadQuery) apply();
       el.q.blur();
     }
   });
 
-  // 外部改 hash（如粘贴分享链接回车）时还原状态
   window.addEventListener('hashchange', () => {
-    if (location.hash === lastHash) return;
-    state.q = '';
-    state.years = new Set();
-    state.cats = new Set();
-    state.hideFM = true;
-    readHash();
-    el.q.value = state.q;
-    el.fm.checked = state.hideFM;
-    apply();
+    if (!readHash()) return;
+    window.clearTimeout(timer);
+    state.bookmarkedOnly = false;
+    syncFields();
+    apply({ writeHash: false });
   });
 
-  // 语言切换（SiteHeader 派发）：更新 lang 并重渲染，不改动 hash
-  window.addEventListener('p4q:langchange', (ev) => {
-    const detail = (ev as CustomEvent).detail;
-    const next: Lang =
-      detail === 'en' || detail === 'zh'
-        ? detail
-        : document.documentElement.dataset.lang === 'en'
-          ? 'en'
-          : 'zh';
+  // 语言切换不重写分享链接。
+  window.addEventListener('p4q:langchange', () => {
+    const next = document.documentElement.dataset.lang === 'en' ? 'en' : 'zh';
     if (next === lang) return;
     lang = next;
     relang();
   });
 
-  // CSV 导出：当前筛选结果（列名随语言，数据内容不变；文件名后缀固定）
-  el.csv.addEventListener('click', () => {
-    const head = T[lang].csvHead;
+  function exportCurrent(format: 'csv' | 'bib'): void {
+    if (readSearch()) apply();
+    if (!results.length) return;
+    const scope = state.bookmarkedOnly ? 'bookmarked' : 'filtered';
+    const file = `${source}_papers_${scope}.${format}`;
+    if (format === 'bib') {
+      download(results.map(citation).join('\n\n') + '\n', 'application/x-bibtex;charset=utf-8', file);
+      return;
+    }
     const cell = (v: unknown): string => `"${String(v ?? '').replaceAll('"', '""')}"`;
-    const lines = results.map((p) =>
-      [
-        p.id, p.source, p.source_id, p.year, p.title, p.authors.join('; '), p.doi, p.arxiv,
-        p.category, CAT_ZH[p.category] ?? p.category, p.tags.join('; '), p.venue, p.pages, p.cited_by,
-        p.front_matter, p.track, p.session, p.day, p.time, p.best, p.zh, p.abstract,
-      ]
-        .map(cell)
-        .join(','),
-    );
-    // BOM 前缀保证 Excel 正确识别 UTF-8
-    const csv = '﻿' + [head.map(cell).join(','), ...lines].join('\r\n');
-    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `${source}_papers_filtered.csv`;
-    document.body.appendChild(a);
-    a.click();
-    a.remove();
-    window.setTimeout(() => URL.revokeObjectURL(url), 2000);
-  });
+    const lines = results.map((p) => [
+      p.id, p.source, p.source_id, p.year, p.title, p.authors.join('; '), p.doi, p.arxiv,
+      p.category, CAT_ZH[p.category] ?? p.category, p.tags.join('; '), p.venue, p.pages, p.cited_by,
+      p.front_matter, p.track, p.session, p.day, p.time, p.best, p.zh, p.abstract,
+    ].map(cell).join(','));
+    // BOM 保持 Excel 对现有 UTF-8 CSV 的兼容性。
+    const csv = '\uFEFF' + [T[lang].csvHead.map(cell).join(','), ...lines].join('\r\n');
+    download(csv, 'text/csv;charset=utf-8', file);
+  }
+  el.csv.addEventListener('click', () => exportCurrent('csv'));
+  el.bib.addEventListener('click', () => exportCurrent('bib'));
 
-  // 初始化：先按当前语言设置属性类文案（placeholder / aria / title），再加载数据
+  // 先读取分享状态，避免网络加载期间覆盖已经输入的查询。
+  readHash();
+  if (matchMedia('(max-width: 620px)').matches) el.filters.open = false;
+  syncFields();
+  syncDensity();
   setStaticTexts();
+  updateSummary();
   void load();
 }
 

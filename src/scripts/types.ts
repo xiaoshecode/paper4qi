@@ -53,4 +53,6 @@ export interface BrowserState {
   cats: Set<string>;
   /** 只看论文（隐藏前置页），默认 true */
   hideFM: boolean;
+  /** 只看本机收藏；不写入可分享链接 */
+  bookmarkedOnly: boolean;
 }

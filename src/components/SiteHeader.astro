@@ -17,20 +17,43 @@ const links = [
   { path: 'agents/', zh: 'Agent 数据', en: 'Agent data' },
   { path: 'about/', zh: '数据说明', en: 'About data' },
 ];
-const isActive = (path: string) => path ? active.startsWith(`${base}${path}`) : active.replace(/\/$/, '') === base.replace(/\/$/, '');
+const currentPath = active.replace(/\/$/, '');
+const navState = (path: string): 'page' | 'location' | undefined => {
+  const destination = `${base}${path}`.replace(/\/$/, '');
+  if (currentPath === destination) return 'page';
+  if (path && currentPath.startsWith(`${destination}/`)) return 'location';
+};
 ---
 <header class="site-header">
   <div class="wrap header-top">
     <a class="brand" href={base}><span class="brand-mark" aria-hidden="true">q<span>i</span></span><span>{SITE.short}<span class="sub">{SITE.name}</span></span></a>
     <div class="header-tools"><a class="header-repo" href="https://github.com/xiaoshecode/paper4qi" target="_blank" rel="noopener">GitHub <span aria-hidden="true">↗</span></a><LangToggle /><ThemeToggle /></div>
   </div>
-  <div class="wrap header-nav-wrap"><nav class="site-nav" aria-label="主导航 / Main navigation">{links.map((l) => <a href={`${base}${l.path}`} class={isActive(l.path) ? 'active' : ''} aria-current={isActive(l.path) ? 'page' : undefined}><span class="i18n-zh">{l.zh}</span><span class="i18n-en">{l.en}</span></a>)}</nav></div>
+  <div class="wrap header-nav-wrap">
+    <nav class="site-nav" aria-label="主导航">
+      {links.map((link) => <a href={`${base}${link.path}`} aria-current={navState(link.path)}><span class="i18n-zh">{link.zh}</span><span class="i18n-en">{link.en}</span></a>)}
+    </nav>
+  </div>
 </header>
+
 <script>
-  // Keep the current destination visible in the horizontally scrollable mobile navigation.
   const nav = document.querySelector<HTMLElement>('.site-nav');
-  const current = nav?.querySelector<HTMLElement>('[aria-current="page"]');
-  if (nav && current && nav.scrollWidth > nav.clientWidth) {
-    nav.scrollLeft = Math.max(0, current.offsetLeft - nav.offsetLeft - (nav.clientWidth - current.clientWidth) / 2);
+  if (nav) {
+    const current = nav.querySelector<HTMLElement>('[aria-current]');
+    const revealCurrent = () => {
+      if (!current) return;
+      const viewport = nav.getBoundingClientRect();
+      const link = current.getBoundingClientRect();
+      if (link.left < viewport.left + 3 || link.right > viewport.right - 3) {
+        nav.scrollLeft += (link.left + link.right - viewport.left - viewport.right) / 2;
+      }
+    };
+    const syncLanguage = () => {
+      nav.setAttribute('aria-label', document.documentElement.dataset.lang === 'en' ? 'Main navigation' : '主导航');
+      revealCurrent();
+    };
+    window.addEventListener('p4q:langchange', syncLanguage);
+    window.addEventListener('resize', revealCurrent, { passive: true });
+    syncLanguage();
   }
 </script>
