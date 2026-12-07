@@ -529,6 +529,31 @@ html[data-lang="zh"] .i18n-en { display: none; }
 .home-section h2 { margin: 0; font-size: 23px; line-height: 1.4; letter-spacing: -.025em; }
 .home-section-note, .home-section-head > a { font-size: 11px; color: var(--muted); }
 .home-section-head > a { color: var(--accent-ink); text-decoration: none; white-space: nowrap; }
+.home-quick-jump { display: inline-flex; align-items: center; gap: .35em; min-height: 36px; margin-top: 9px; color: var(--accent-ink); font-size: .84rem; font-weight: 700; text-decoration: none; }
+.home-quick .home-section-head { margin-bottom: 14px; }
+.home-quick h2 { font-size: clamp(1.45rem, 2.7vw, 1.9rem); }
+.home-quick-links { display: flex; flex-wrap: wrap; gap: 4px 14px; font-size: .82rem; }
+.home-quick-links a { display: inline-flex; align-items: center; min-height: 32px; text-decoration: none; }
+.home-quick-links a:hover, .home-quick-jump:hover { text-decoration: underline; }
+.home-quick-tabs .chip { min-height: 40px; text-decoration: none; }
+.home-quick-panel { margin-top: 12px; }
+.home-quick-panel + .home-quick-panel { margin-top: 26px; }
+.home-quick-tabs[role="tablist"] ~ .home-quick-panel { margin-top: 12px; }
+.home-quick-tabs[role="tablist"] ~ .home-quick-panel h3 { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+.home-quick-panel h3 { margin: 0; font-size: 1rem; }
+.home-quick-panel-note { margin: 0 0 13px; color: var(--muted); font-size: .83rem; }
+.home-quick-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); align-items: start; gap: 13px; }
+.home-quick-card { --paper-pad: clamp(14px, 2.2vw, 21px); }
+.home-quick-card .paper-title { font-size: clamp(.98rem, .92rem + .3vw, 1.13rem); margin-top: 10px; }
+.home-quick-takeaway { margin: 9px 0 0; color: var(--ink); font-size: .88rem; line-height: 1.75; }
+.home-quick-takeaway b { color: var(--accent-ink); font-weight: 680; margin-inline-end: .4em; }
+.home-quick-card .paper-abs { padding-top: 7px; border-top: 1px solid var(--line); }
+.home-quick-card .paper-abs summary { min-height: 35px; padding-block: 5px; }
+.home-quick-card .paper-abs p { font-size: .87rem; }
+.home-quick-card .paper-meta { margin-top: 7px; padding-top: 0; border-top: 0; }
+.home-quick-card .home-quick-links { margin-top: 6px; }
+@media (max-width: 960px) { .home-quick-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+@media (max-width: 620px) { .home-quick-grid { grid-template-columns: minmax(0, 1fr); } }
 .home-guides { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px; }
 .home-guide { display: flex; flex-direction: column; padding: 25px; color: var(--ink); text-decoration: none; transition: border-color .18s, box-shadow .18s; }
 .home-guide:hover { border-color: var(--guide-color); box-shadow: var(--shadow-lg); }

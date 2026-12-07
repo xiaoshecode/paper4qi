@@ -5,6 +5,7 @@ import CategoryBar from '../components/CategoryBar.astro';
 import { CATEGORIES, CAT_ZH } from '../data/meta';
 import { VENUE_COUNTS } from '../data/venues';
 import { CS4Q_ENTRIES } from '../data/cs4q';
+import type { DataFile, Paper } from '../scripts/types';
 const base = import.meta.env.BASE_URL;
 const stats = JSON.parse(readFileSync('public/data/stats.json', 'utf-8'));
 const t = stats.totals as Record<string, number>;
@@ -15,6 +16,79 @@ const generated = stats.generated.slice(0, 10);
 const research = JSON.parse(readFileSync('public/data/research-map.json', 'utf-8'));
 const catTotals: [string, number][] = stats.cats.map((c: string) => [c, years.reduce((s, y) => s + (matrix[String(y)]?.[c] ?? 0), 0)] as [string, number]).filter(([, n]) => n > 0).sort((a, b) => b[1] - a[1]);
 const catEn = Object.fromEntries(CATEGORIES.map((c) => [c.key, c.en]));
+
+// Build-time selections share the weekly-generated library and citation data.
+const loadPapers = (source: 'qce' | 'tqe') =>
+  (JSON.parse(readFileSync(`public/data/${source}.json`, 'utf-8')) as DataFile).papers.filter((p) => !p.front_matter);
+const qce = loadPapers('qce');
+const tqe = loadPapers('tqe');
+const papers = [...qce, ...tqe];
+const newestYear = papers.reduce((year, p) => Math.max(year, p.year), Math.max(...years));
+const quickRange = `${newestYear - 1}–${newestYear}`;
+const recent = papers.filter((p) => p.year >= newestYear - 1);
+const takeaway = (p: Paper) => {
+  const text = p.zh?.trim();
+  return text && !/^(?:【待补充】|QCE26 官方日程)/.test(text) ? text : null;
+};
+const readingScore = (p: Paper) => 2 * Number(!!takeaway(p)) + Number(!!p.abstract?.trim());
+const byRecent = (a: Paper, b: Paper) => b.year - a.year || readingScore(b) - readingScore(a);
+const byCitations = (a: Paper, b: Paper) => (b.cited_by ?? -1) - (a.cited_by ?? -1);
+const awarded = recent.filter((p) => p.source === 'qce26' && p.best && (takeaway(p) || p.abstract))
+  .sort((a, b) => (a.best ?? Infinity) - (b.best ?? Infinity) || byRecent(a, b));
+// Archive year is the most precise date in the generated papers; DOI only breaks ties.
+const recentTqe = recent.filter((p) => p.source === 'tqe')
+  .sort((a, b) => byRecent(a, b) || (b.doi ?? '').localeCompare(a.doi ?? '', 'en', { numeric: true }));
+const recentProceedings = recent.filter((p) => p.source === 'qce').sort(byRecent);
+const tqeById = new Map(tqe.map((p) => [p.id, p]));
+const topCited = (stats.topCited as { id: string }[]).flatMap(({ id }) => {
+  const paper = tqeById.get(id);
+  return paper ? [paper] : [];
+});
+const topicPapers = ['QEC', 'ARCH', 'CRYO'].flatMap((category) => {
+  const landmark = tqe.filter((p) => p.category === category && (p.cited_by ?? 0) > 0).sort(byCitations)[0];
+  const newer = awarded.find((p) => p.category === category)
+    ?? recent.filter((p) => p.category === category && p.id !== landmark?.id).sort((a, b) => byRecent(a, b) || byCitations(a, b))[0];
+  return [newer, landmark];
+});
+function pick(pool: (Paper | undefined)[]): Paper[] {
+  const unique = new Map<string, Paper>();
+  for (const paper of pool) {
+    if (paper) unique.set(paper.id, paper);
+    if (unique.size >= 6) break;
+  }
+  return [...unique.values()];
+}
+const quickTabs = [
+  {
+    id: 'latest-hot', zh: '最新最热', en: 'Latest & Hot',
+    noteZh: '把 QCE 获奖工作、近期 TQE 论文和高引代表作放在一起读。',
+    noteEn: 'Read QCE award winners, recent TQE articles and citation landmarks side by side.',
+    papers: pick([
+      awarded[0], recentTqe[0], topCited[0], awarded[1], recentTqe[1], topCited[1],
+      ...recentProceedings, ...recentTqe, ...topCited,
+    ]),
+  },
+  {
+    id: 'top-cited', zh: '高引热点', en: 'Top Cited',
+    noteZh: '按 TQE 论文被引次数排序；数字来自 OpenAlex，不代表研究质量。',
+    noteEn: 'Ranked by TQE citation count from OpenAlex. Counts are not measures of research quality.',
+    papers: pick(topCited),
+  },
+  {
+    id: 'latest', zh: `前沿最新 ${quickRange}`, en: `Latest ${quickRange}`,
+    noteZh: '聚焦近两年 QCE 与 TQE 记录，优先收录获奖工作和有导读或原摘要的论文。',
+    noteEn: 'Selections from the two latest collection years, prioritizing awarded work and papers with notes or source abstracts.',
+    papers: pick([...awarded.slice(0, 3), ...recentTqe.slice(0, 2), ...recentProceedings.slice(0, 1), ...recent.sort(byRecent)]),
+  },
+  {
+    id: 'qec-arch', zh: '纠错与架构', en: 'QEC & Arch',
+    noteZh: '量子纠错、编译与体系结构、低温电子与测控：每个方向对读近期工作和高引代表作。',
+    noteEn: 'Pair recent work with citation landmarks in error correction, architecture and cryogenic control.',
+    papers: pick(topicPapers),
+  },
+].filter((tab) => tab.papers.length > 0);
+const encodePath = (id: string) => id.split('/').map(encodeURIComponent).join('/');
+
 const paths = [{ key: 'ARCH', zh: '编译与体系结构', en: 'Compilation' }, { key: 'CRYO', zh: '量子测控', en: 'Quantum control' }, { key: 'QEC', zh: '纠错与容错', en: 'Error correction' }, { key: 'COMM', zh: '量子网络', en: 'Networks' }];
 const guides = [
   { path: 'cs4q/', tag: '01 / CONTROL SYSTEMS', title: '量子测控 · CS4Q', titleEn: 'Quantum control · CS4Q', text: '沿着脉冲控制、读出、实时反馈与译码，理解量子控制系统的完整链路。', textEn: 'Follow the chain from pulse control and readout to real-time feedback and decoding.', foot: `${CS4Q_ENTRIES.length} 条策展资料`, footEn: `${CS4Q_ENTRIES.length} curated entries`, color: 'CRYO' },
@@ -38,6 +112,7 @@ const guides = [
           <button type="submit"><span class="i18n-zh">检索</span><span class="i18n-en">Search</span><span aria-hidden="true"> →</span></button>
         </form>
         <div class="home-topics"><span class="i18n-zh">按方向开始</span><span class="i18n-en">Explore</span>{paths.map((p) => <a href={`${base}qce/#c=${p.key}`}><span class="i18n-zh">{p.zh}</span><span class="i18n-en">{p.en}</span></a>)}</div>
+        {quickTabs.length > 0 && <a class="home-quick-jump" href={`${base}#quick-read`}><span class="i18n-zh">最新最热文章快读</span><span class="i18n-en">Read the latest &amp; hottest papers</span><span aria-hidden="true"> ↓</span></a>}
         <noscript><p class="home-note">关键词检索需要 JavaScript；可从 Agent 数据页下载 JSON。 Keyword search requires JavaScript; JSON downloads are available on the Agent data page.</p></noscript>
       </div>
       <aside class="home-research card" aria-labelledby="research-title">
@@ -51,6 +126,73 @@ const guides = [
         <a class="home-research-link" href={`${base}agents/`}><span class="i18n-zh">查看数据接口与使用说明</span><span class="i18n-en">Data access & research guide</span><span aria-hidden="true"> ↗</span></a>
       </aside>
     </section>
+    {quickTabs.length > 0 && <section class="home-section home-quick" id="quick-read" aria-labelledby="quick-read-title">
+      <div class="home-section-head">
+        <div>
+          <div class="kicker"><span class="i18n-zh">先读创新点</span><span class="i18n-en">START WITH THE TAKEAWAY</span></div>
+          <h2 id="quick-read-title"><span class="i18n-zh">最新最热文章快读</span><span class="i18n-en">Hot &amp; Latest Papers Quick-Read</span></h2>
+        </div>
+        <div class="home-quick-links">
+          <a href={`${base}qce/`}><span class="i18n-zh">QCE 论文库</span><span class="i18n-en">QCE library</span></a>
+          <a href={`${base}tqe/`}><span class="i18n-zh">TQE 论文库</span><span class="i18n-en">TQE library</span></a>
+          <a href={`${base}stats/`}><span class="i18n-zh">文献统计</span><span class="i18n-en">Statistics</span><span aria-hidden="true"> ↗</span></a>
+        </div>
+      </div>
+      <div class="chip-row home-quick-tabs" data-quick-tabs>
+        {quickTabs.map((tab) => <a class="chip" id={`quick-tab-${tab.id}`} href={`${base}#quick-${tab.id}`}>
+          <span class="i18n-zh">{tab.zh}</span><span class="i18n-en">{tab.en}</span>
+        </a>)}
+      </div>
+      {quickTabs.map((tab) => <section class="home-quick-panel" id={`quick-${tab.id}`} aria-labelledby={`quick-heading-${tab.id}`}>
+        <h3 id={`quick-heading-${tab.id}`}><span class="i18n-zh">{tab.zh}</span><span class="i18n-en">{tab.en}</span></h3>
+        <p class="home-quick-panel-note"><span class="i18n-zh">{tab.noteZh}</span><span class="i18n-en">{tab.noteEn}</span></p>
+        <div class="home-quick-grid">
+          {tab.papers.map((paper) => {
+            const category = Object.hasOwn(CAT_ZH, paper.category) ? paper.category : 'OTHER';
+            const route = paper.source === 'tqe' ? 'tqe' : 'qce';
+            const doi = paper.doi?.trim();
+            const arxiv = paper.arxiv?.trim().replace(/^(?:arxiv:\s*|https?:\/\/(?:www\.)?arxiv\.org\/abs\/)/i, '');
+            const doiUrl = doi ? `https://doi.org/${encodePath(doi)}` : null;
+            const arxivUrl = arxiv ? `https://arxiv.org/abs/${encodePath(arxiv)}` : null;
+            const libraryUrl = `${base}${route}/#${new URLSearchParams({ q: doi || paper.arxiv || paper.title })}`;
+            const sourceUrl = doiUrl ?? arxivUrl ?? libraryUrl;
+            const note = takeaway(paper);
+            const program = paper.source === 'qce26';
+            const venue = paper.venue.endsWith(` ${paper.year}`) ? paper.venue : `${paper.venue} · ${paper.year}`;
+            return <article class="paper-item home-quick-card" data-paper-id={paper.id}>
+              <div class="paper-kickers">
+                <span class="paper-cat" style={`--paper-color:var(--c-${category})`}>
+                  <span class="dot" aria-hidden="true"></span><span class="i18n-zh">{CAT_ZH[category]}</span><span class="i18n-en">{catEn[category]}</span>
+                </span>
+                <span class="paper-yr">{venue}</span>
+                {paper.cited_by != null && <span class="paper-badge gray"><span class="i18n-zh">被引 {paper.cited_by}</span><span class="i18n-en">{paper.cited_by} citations</span></span>}
+                {program && <span class="paper-badge gray"><span class="i18n-zh">会议日程</span><span class="i18n-en">Program</span></span>}
+                {program && !!paper.best && <span class="paper-badge"><span class="i18n-zh">最佳论文 · 第 {paper.best} 名</span><span class="i18n-en">Best Paper #{paper.best}</span></span>}
+              </div>
+              <h4 class="paper-title" lang="en"><a href={sourceUrl}>{paper.title}</a></h4>
+              <p class="home-quick-takeaway">
+                {note ? <><b><span class="i18n-zh">创新点</span><span class="i18n-en">Takeaway (Chinese)</span></b><span lang="zh-CN">{note}</span></> :
+                  <><span class="i18n-zh">暂无中文创新点导读，可展开查看原始记录。</span><span class="i18n-en">No Chinese takeaway yet. Expand to see the source record.</span></>}
+              </p>
+              <details class="paper-abs">
+                <summary><span class="i18n-zh">快读摘要</span><span class="i18n-en">Quick Read Abstract</span></summary>
+                {paper.authors.length > 0 && <div class="paper-authors">{paper.authors.join(', ')}</div>}
+                {program && (paper.track || paper.session) && <div class="paper-meta">
+                  {paper.track && <span><span class="i18n-zh">赛道：</span><span class="i18n-en">Track: </span>{paper.track}</span>}
+                  {paper.session && <span><span class="i18n-zh">场次：</span><span class="i18n-en">Session: </span><span lang="en">{paper.session}</span></span>}
+                </div>}
+                {paper.abstract?.trim() ? <p lang="en">{paper.abstract}</p> : <p><span class="i18n-zh">数据源暂未提供摘要。</span><span class="i18n-en">No source abstract available yet.</span></p>}
+                <div class="home-quick-links">
+                  {doiUrl && <a href={doiUrl}>DOI</a>}
+                  {arxivUrl && <a href={arxivUrl}>arXiv</a>}
+                  <a href={libraryUrl}><span class="i18n-zh">在库中查看</span><span class="i18n-en">Find in library</span><span aria-hidden="true"> →</span></a>
+                </div>
+              </details>
+            </article>;
+          })}
+        </div>
+      </section>)}
+    </section>}
     <section class="home-numbers" aria-label="文献库规模 / Collection coverage">
       <a href={`${base}qce/`}><strong>{t.qce.toLocaleString()}</strong><span><span class="i18n-zh">QCE 论文集记录</span><span class="i18n-en">QCE proceedings papers</span></span></a>
       <a href={`${base}qce/#y=2026`}><strong>{t.qce26.toLocaleString()}</strong><span><span class="i18n-zh">QCE 2026 日程条目</span><span class="i18n-en">QCE 2026 program entries</span></span></a>
@@ -79,4 +221,55 @@ const guides = [
     const target = `${form.dataset.base}${source === 'tqe' ? 'tqe' : 'qce'}/`;
     window.location.assign(query ? `${target}#${new URLSearchParams({ q: query })}` : target);
   });
+
+  const tabList = document.querySelector<HTMLElement>('[data-quick-tabs]');
+  if (tabList) {
+    const tabs = Array.from(tabList.querySelectorAll<HTMLAnchorElement>('a')).flatMap((tab) => {
+      const panel = document.getElementById(tab.hash.slice(1));
+      return panel ? [{ tab, panel }] : [];
+    });
+    tabList.setAttribute('role', 'tablist');
+    tabList.setAttribute('aria-labelledby', 'quick-read-title');
+    const activate = (index: number) => {
+      tabs.forEach(({ tab, panel }, i) => {
+        const selected = i === index;
+        tab.classList.toggle('on', selected);
+        tab.setAttribute('aria-selected', String(selected));
+        tab.tabIndex = selected ? 0 : -1;
+        panel.hidden = !selected;
+      });
+    };
+    tabs.forEach(({ tab, panel }, index) => {
+      tab.setAttribute('role', 'tab');
+      tab.setAttribute('aria-controls', panel.id);
+      panel.setAttribute('role', 'tabpanel');
+      panel.setAttribute('aria-labelledby', tab.id);
+      panel.tabIndex = 0;
+      tab.addEventListener('click', (event) => {
+        if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+        event.preventDefault();
+        activate(index);
+      });
+      tab.addEventListener('keydown', (event) => {
+        let next: number;
+        switch (event.key) {
+          case 'ArrowLeft': next = (index + tabs.length - 1) % tabs.length; break;
+          case 'ArrowRight': next = (index + 1) % tabs.length; break;
+          case 'Home': next = 0; break;
+          case 'End': next = tabs.length - 1; break;
+          case ' ': next = index; break;
+          default: return;
+        }
+        event.preventDefault();
+        activate(next);
+        tabs[next].tab.focus();
+      });
+    });
+    const fragmentTab = () => tabs.findIndex(({ tab }) => tab.hash === window.location.hash);
+    activate(Math.max(0, fragmentTab()));
+    window.addEventListener('hashchange', () => {
+      const index = fragmentTab();
+      if (index !== -1) activate(index);
+    });
+  }
 </script>
